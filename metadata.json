@@ -1,0 +1,6 @@
+{
+  "name": "IndexLab — Summary & Vector Indexing Workbench",
+  "description": "Cross-platform RAG workbench for building hierarchical Summary Indexes and ChromaDB Vector Indexes with multi-provider cost/criteria model routing and Python example2.py interoperability.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
