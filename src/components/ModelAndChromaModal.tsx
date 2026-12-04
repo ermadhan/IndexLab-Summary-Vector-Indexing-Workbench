@@ -54,6 +54,7 @@ export const ModelAndChromaModal: React.FC<ModelAndChromaModalProps> = ({
   const [chatModel, setChatModel] = useState(selection.chatModel);
   const [embedProvider, setEmbedProvider] = useState<ProviderId>(selection.embedProvider);
   const [embedModel, setEmbedModel] = useState(selection.embedModel);
+  const [customChatInput, setCustomChatInput] = useState(false);
   const [aicreditsBaseUrl, setAicreditsBaseUrl] = useState(endpointOverrides.aicreditsBaseUrl);
   const [ollamaBaseUrl, setOllamaBaseUrl] = useState(endpointOverrides.ollamaBaseUrl);
 
@@ -66,6 +67,31 @@ export const ModelAndChromaModal: React.FC<ModelAndChromaModalProps> = ({
   const activeChatProviderObj = providers.find((p) => p.id === chatProvider);
   const activeEmbedProviderObj = providers.find((p) => p.id === embedProvider);
 
+  const handleSelectPolicyPreset = async (nextPolicy: CriteriaPolicy) => {
+    setPolicy(nextPolicy);
+    if (nextPolicy === 'manual') return;
+    try {
+      const res = await fetch('/api/providers/resolve', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          policy: nextPolicy,
+          overrides: { aicreditsBaseUrl, ollamaBaseUrl },
+        }),
+      });
+      if (res.ok) {
+        const data = (await res.json()) as { selection: ModelSelectionState };
+        setChatProvider(data.selection.chatProvider);
+        setChatModel(data.selection.chatModel);
+        setEmbedProvider(data.selection.embedProvider);
+        setEmbedModel(data.selection.embedModel);
+        setCustomChatInput(false);
+      }
+    } catch {
+      // ignore transient preview lookup error
+    }
+  };
+
   const handleSaveModels = async () => {
     setBusy(true);
     try {
@@ -76,7 +102,7 @@ export const ModelAndChromaModal: React.FC<ModelAndChromaModalProps> = ({
         policy,
         {
           chatProvider,
-          chatModel,
+          chatModel: chatModel.trim() || selection.chatModel,
           embedProvider,
           embedModel,
           dimensions: selectedEmbedObj?.dimensions ?? 768,
@@ -148,7 +174,7 @@ export const ModelAndChromaModal: React.FC<ModelAndChromaModalProps> = ({
                   Criteria-Based Model Selection
                 </h3>
                 <p className="text-xs text-slate-500 mt-0.5">
-                  Auto-select Google Gemini, AICredits gateway, or local Ollama models by cost and reasoning goals, or choose manually. API keys are managed securely on the server (.env / Secrets).
+                  Auto-select Google Gemini, AICredits gateway, or local Ollama models by cost and reasoning goals, or pick specific models directly below. API keys stay strictly on the server (.env / Secrets).
                 </p>
 
                 <div className="mt-3 grid grid-cols-2 sm:grid-cols-5 gap-2">
@@ -158,13 +184,13 @@ export const ModelAndChromaModal: React.FC<ModelAndChromaModalProps> = ({
                       { id: 'balanced', label: 'Balanced' },
                       { id: 'highest_reasoning', label: 'Deep Reasoning' },
                       { id: 'local_free', label: 'Local Zero-Cost' },
-                      { id: 'manual', label: 'Manual Override' },
+                      { id: 'manual', label: 'Manual Selection' },
                     ] as Array<{ id: CriteriaPolicy; label: string }>
                   ).map((item) => (
                     <button
                       key={item.id}
                       type="button"
-                      onClick={() => setPolicy(item.id)}
+                      onClick={() => handleSelectPolicyPreset(item.id)}
                       className={`rounded-lg border px-3 py-2 text-xs font-medium text-center transition-colors ${
                         policy === item.id
                           ? 'border-blue-600 bg-blue-50 text-blue-900 font-semibold'
@@ -177,77 +203,114 @@ export const ModelAndChromaModal: React.FC<ModelAndChromaModalProps> = ({
                 </div>
               </div>
 
-              {policy === 'manual' && (
-                <div className="rounded-lg border border-slate-200 bg-slate-50 p-4 grid grid-cols-1 sm:grid-cols-2 gap-4">
-                  <div className="space-y-2">
+              <div className="rounded-lg border border-slate-200 bg-slate-50 p-4 grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div className="space-y-2">
+                  <div className="flex items-center justify-between gap-2">
                     <label className="block text-xs font-semibold text-slate-700">
                       Chat / Reasoning Provider &amp; Model
                     </label>
-                    <select
-                      value={chatProvider}
-                      onChange={(e) => {
-                        const nextP = e.target.value as ProviderId;
-                        setChatProvider(nextP);
-                        const firstModel =
-                          providers.find((p) => p.id === nextP)?.chatModels[0]?.id ?? '';
-                        if (firstModel) setChatModel(firstModel);
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setPolicy('manual');
+                        setCustomChatInput((v) => !v);
                       }}
-                      className="w-full rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs"
+                      className="text-[11px] font-medium text-blue-600 hover:text-blue-700"
                     >
-                      {providers.map((p) => (
-                        <option key={p.id} value={p.id}>
-                          {p.name} ({p.configured ? 'Ready' : 'Not configured'})
-                        </option>
-                      ))}
-                    </select>
+                      {customChatInput ? 'Use model list' : 'Enter custom ID'}
+                    </button>
+                  </div>
+                  <select
+                    value={chatProvider}
+                    onChange={(e) => {
+                      const nextP = e.target.value as ProviderId;
+                      setPolicy('manual');
+                      setChatProvider(nextP);
+                      const firstModel =
+                        providers.find((p) => p.id === nextP)?.chatModels[0]?.id ?? '';
+                      if (firstModel) setChatModel(firstModel);
+                    }}
+                    className="w-full rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs"
+                  >
+                    {providers.map((p) => (
+                      <option key={p.id} value={p.id}>
+                        {p.name} ({p.configured ? 'Ready' : 'Needs Env / Local'})
+                      </option>
+                    ))}
+                  </select>
+                  {customChatInput ? (
+                    <input
+                      type="text"
+                      value={chatModel}
+                      onChange={(e) => {
+                        setPolicy('manual');
+                        setChatModel(e.target.value);
+                      }}
+                      placeholder="e.g. deepseek/deepseek-v4.1-flash or qwen2.5:7b"
+                      className="w-full rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-mono"
+                    />
+                  ) : (
                     <select
                       value={chatModel}
-                      onChange={(e) => setChatModel(e.target.value)}
+                      onChange={(e) => {
+                        setPolicy('manual');
+                        setChatModel(e.target.value);
+                      }}
                       className="w-full rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-mono"
                     >
+                      {!(activeChatProviderObj?.chatModels ?? []).some((m) => m.id === chatModel) && (
+                        <option value={chatModel}>{chatModel}</option>
+                      )}
                       {(activeChatProviderObj?.chatModels ?? []).map((m) => (
                         <option key={m.id} value={m.id}>
                           {m.id} — {m.costTier} cost · {m.reasoningTier}
                         </option>
                       ))}
                     </select>
-                  </div>
-
-                  <div className="space-y-2">
-                    <label className="block text-xs font-semibold text-slate-700">
-                      Embedding Provider &amp; Model
-                    </label>
-                    <select
-                      value={embedProvider}
-                      onChange={(e) => {
-                        const nextP = e.target.value as ProviderId;
-                        setEmbedProvider(nextP);
-                        const firstModel =
-                          providers.find((p) => p.id === nextP)?.embeddingModels[0]?.id ?? '';
-                        if (firstModel) setEmbedModel(firstModel);
-                      }}
-                      className="w-full rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs"
-                    >
-                      {providers.map((p) => (
-                        <option key={p.id} value={p.id}>
-                          {p.name}
-                        </option>
-                      ))}
-                    </select>
-                    <select
-                      value={embedModel}
-                      onChange={(e) => setEmbedModel(e.target.value)}
-                      className="w-full rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-mono"
-                    >
-                      {(activeEmbedProviderObj?.embeddingModels ?? []).map((m) => (
-                        <option key={m.id} value={m.id}>
-                          {m.id} ({m.dimensions}d · {m.costTier})
-                        </option>
-                      ))}
-                    </select>
-                  </div>
+                  )}
                 </div>
-              )}
+
+                <div className="space-y-2">
+                  <label className="block text-xs font-semibold text-slate-700">
+                    Embedding Provider &amp; Model
+                  </label>
+                  <select
+                    value={embedProvider}
+                    onChange={(e) => {
+                      const nextP = e.target.value as ProviderId;
+                      setPolicy('manual');
+                      setEmbedProvider(nextP);
+                      const firstModel =
+                        providers.find((p) => p.id === nextP)?.embeddingModels[0]?.id ?? '';
+                      if (firstModel) setEmbedModel(firstModel);
+                    }}
+                    className="w-full rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs"
+                  >
+                    {providers.map((p) => (
+                      <option key={p.id} value={p.id}>
+                        {p.name} ({p.configured ? 'Ready' : 'Needs Env / Local'})
+                      </option>
+                    ))}
+                  </select>
+                  <select
+                    value={embedModel}
+                    onChange={(e) => {
+                      setPolicy('manual');
+                      setEmbedModel(e.target.value);
+                    }}
+                    className="w-full rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-mono"
+                  >
+                    {!(activeEmbedProviderObj?.embeddingModels ?? []).some(
+                      (m) => m.id === embedModel,
+                    ) && <option value={embedModel}>{embedModel}</option>}
+                    {(activeEmbedProviderObj?.embeddingModels ?? []).map((m) => (
+                      <option key={m.id} value={m.id}>
+                        {m.id} ({m.dimensions}d · {m.costTier})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
 
               {/* Provider Status & Endpoints */}
               <div className="space-y-3">

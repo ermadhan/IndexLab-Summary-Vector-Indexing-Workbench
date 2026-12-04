@@ -2,20 +2,25 @@ import React, { useMemo, useState } from 'react';
 import { Compass, GitBranch, Search, Send } from 'lucide-react';
 import type {
   ModelSelectionState,
+  ProviderId,
+  ProviderStatusItem,
   RecordType,
   RouterQueryResponse,
   SamplePreset,
   VectorRecord,
 } from '../types/indexing';
+import { ChatModelSelect } from './ModelPickerControls';
 
 interface RouterQueryLabTabProps {
   collectionName: string;
   records: VectorRecord[];
   presets: SamplePreset[];
+  providers: ProviderStatusItem[];
   selection: ModelSelectionState;
   lastResult: RouterQueryResponse | null;
   isQuerying: boolean;
   errorMessage: string | null;
+  onChangeChatModel: (provider: ProviderId, modelId: string) => void;
   onRunQuery: (params: {
     query: string;
     nResults: number;
@@ -31,10 +36,12 @@ export const RouterQueryLabTab: React.FC<RouterQueryLabTabProps> = ({
   collectionName,
   records,
   presets,
+  providers,
   selection,
   lastResult,
   isQuerying,
   errorMessage,
+  onChangeChatModel,
   onRunQuery,
   onInspectNode,
 }) => {
@@ -98,7 +105,7 @@ export const RouterQueryLabTab: React.FC<RouterQueryLabTabProps> = ({
 
       {/* Query Composer + Router Controls */}
       <section className="rounded-xl border border-slate-200 bg-white p-5 space-y-4">
-        <div className="flex flex-wrap items-baseline justify-between gap-2">
+        <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
             <h2 className="text-base font-semibold text-slate-900">
               RouterQueryEngine &amp; LLM Reasoning Lab
@@ -107,9 +114,17 @@ export const RouterQueryLabTab: React.FC<RouterQueryLabTabProps> = ({
               Mirrors example2.py: LLM routes each query to Summary Tool (tree_summarize) or Vector Tool (ChromaDB top-k) and synthesizes cited reasoning.
             </p>
           </div>
-          <span className="text-xs font-mono text-slate-500">
-            Collection: {collectionName} ({records.length} records)
-          </span>
+          <div className="flex flex-wrap items-center gap-2.5">
+            <span className="text-xs font-mono text-slate-500">
+              {collectionName} ({records.length} records)
+            </span>
+            <ChatModelSelect
+              providers={providers}
+              selection={selection}
+              onChangeChatModel={onChangeChatModel}
+              className="rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs font-mono text-slate-800 max-w-[230px] focus:border-blue-500 focus:bg-white focus:outline-none"
+            />
+          </div>
         </div>
 
         <form onSubmit={handleSubmit} className="space-y-4">

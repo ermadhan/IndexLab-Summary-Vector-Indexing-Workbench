@@ -12,11 +12,16 @@ import {
 import type {
   ChromaCollectionSummary,
   ChromaConnectionStatus,
+  CriteriaPolicy,
   IndexedDocument,
   ModelSelectionState,
+  ProviderId,
+  ProviderStatusItem,
 } from '../types/indexing';
+import { ChatModelSelect, EmbedModelSelect, POLICY_OPTIONS } from './ModelPickerControls';
 
 interface SidebarProps {
+  providers: ProviderStatusItem[];
   selection: ModelSelectionState;
   chromaStatus: ChromaConnectionStatus;
   collections: ChromaCollectionSummary[];
@@ -27,6 +32,9 @@ interface SidebarProps {
   onDeleteCollection: (name: string) => void;
   onSelectDocument: (doc: IndexedDocument) => void;
   onDeleteDocument: (id: string) => void;
+  onChangePolicy: (policy: CriteriaPolicy) => void;
+  onChangeChatModel: (provider: ProviderId, modelId: string) => void;
+  onChangeEmbedModel: (provider: ProviderId, modelId: string, dimensions: number) => void;
   onOpenModelsModal: () => void;
   onOpenChromaModal: () => void;
   onExportBundle: () => void;
@@ -35,15 +43,8 @@ interface SidebarProps {
   isSyncing: boolean;
 }
 
-const POLICY_LABELS: Record<ModelSelectionState['policy'], string> = {
-  lowest_cost: 'Lowest Cost',
-  balanced: 'Balanced',
-  highest_reasoning: 'Highest Reasoning',
-  local_free: 'Local Zero-Cost',
-  manual: 'Manual Selection',
-};
-
 export const Sidebar: React.FC<SidebarProps> = ({
+  providers,
   selection,
   chromaStatus,
   collections,
@@ -54,6 +55,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onDeleteCollection,
   onSelectDocument,
   onDeleteDocument,
+  onChangePolicy,
+  onChangeChatModel,
+  onChangeEmbedModel,
   onOpenModelsModal,
   onOpenChromaModal,
   onExportBundle,
@@ -62,39 +66,76 @@ export const Sidebar: React.FC<SidebarProps> = ({
   isSyncing,
 }) => {
   const importInputRef = useRef<HTMLInputElement | null>(null);
+  const selectedChatProvider = providers.find((p) => p.id === selection.chatProvider);
 
   return (
     <aside className="w-full lg:w-[272px] shrink-0 border-b lg:border-b-0 lg:border-r border-slate-200 bg-white flex flex-col">
       {/* Model Routing Section */}
       <div className="p-4 border-b border-slate-200">
-        <div className="flex items-center justify-between gap-2 mb-2">
-          <span className="text-xs font-semibold text-slate-500">Model Policy</span>
+        <div className="flex items-center justify-between gap-2 mb-2.5">
+          <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-600">
+            <Cpu className="h-3.5 w-3.5 text-blue-600 shrink-0" aria-hidden="true" />
+            Models &amp; Policy
+          </span>
           <button
             type="button"
             onClick={onOpenModelsModal}
             className="inline-flex items-center gap-1 text-xs font-medium text-blue-600 hover:text-blue-700 whitespace-nowrap shrink-0"
           >
             <SlidersHorizontal className="h-3 w-3" aria-hidden="true" />
-            Configure
+            All Options
           </button>
         </div>
 
-        <button
-          type="button"
-          onClick={onOpenModelsModal}
-          className="w-full text-left rounded-lg border border-slate-200 bg-slate-50 px-3 py-2.5 transition-colors hover:border-slate-300"
-        >
-          <div className="flex items-center gap-2 text-xs font-semibold text-slate-900">
-            <Cpu className="h-3.5 w-3.5 text-blue-600 shrink-0" aria-hidden="true" />
-            <span className="truncate">{POLICY_LABELS[selection.policy]}</span>
+        <div className="space-y-2">
+          <div>
+            <label className="block text-[11px] font-medium text-slate-500 mb-1">
+              Cost / Routing Criteria
+            </label>
+            <select
+              aria-label="Model routing policy"
+              value={selection.policy}
+              onChange={(e) => onChangePolicy(e.target.value as CriteriaPolicy)}
+              className="w-full rounded-md border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs font-medium text-slate-800 focus:border-blue-500 focus:bg-white focus:outline-none"
+            >
+              {POLICY_OPTIONS.map((opt) => (
+                <option key={opt.id} value={opt.id}>
+                  {opt.label}
+                </option>
+              ))}
+            </select>
           </div>
-          <div className="mt-1.5 text-[11px] font-mono text-slate-600 truncate">
-            LLM: {selection.chatProvider}/{selection.chatModel}
+
+          <div>
+            <label className="block text-[11px] font-medium text-slate-500 mb-1">
+              Chat / Reasoning LLM
+            </label>
+            <ChatModelSelect
+              providers={providers}
+              selection={selection}
+              onChangeChatModel={onChangeChatModel}
+              className="w-full rounded-md border border-slate-200 bg-slate-50 px-2 py-1.5 text-xs font-mono text-slate-800 focus:border-blue-500 focus:bg-white focus:outline-none"
+            />
           </div>
-          <div className="mt-0.5 text-[11px] font-mono text-slate-500 truncate">
-            Embed: {selection.embedModel} · {selection.dimensions}d
+
+          <div>
+            <label className="block text-[11px] font-medium text-slate-500 mb-1">
+              Embedding Model
+            </label>
+            <EmbedModelSelect
+              providers={providers}
+              selection={selection}
+              onChangeEmbedModel={onChangeEmbedModel}
+              className="w-full rounded-md border border-slate-200 bg-slate-50 px-2 py-1.5 text-xs font-mono text-slate-800 focus:border-blue-500 focus:bg-white focus:outline-none"
+            />
           </div>
-        </button>
+
+          {selectedChatProvider && !selectedChatProvider.configured && (
+            <p className="text-[11px] text-amber-700 leading-snug">
+              {selectedChatProvider.note}
+            </p>
+          )}
+        </div>
       </div>
 
       {/* ChromaDB Connection & Collections */}

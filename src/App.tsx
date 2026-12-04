@@ -23,6 +23,7 @@ import type {
   DraftFile,
   IndexedDocument,
   ModelSelectionState,
+  ProviderId,
   ProviderStatusItem,
   PythonExportBundle,
   RecordType,
@@ -564,6 +565,37 @@ export default function App() {
     }
   };
 
+  const handleQuickPolicyChange = (policy: CriteriaPolicy) => {
+    handleApplySelection(policy).catch(() => undefined);
+  };
+
+  const handleQuickChatModelChange = (chatProvider: ProviderId, chatModel: string) => {
+    const next: ModelSelectionState = {
+      ...selection,
+      policy: 'manual',
+      chatProvider,
+      chatModel,
+    };
+    setSelection(next);
+    handleApplySelection('manual', next).catch(() => undefined);
+  };
+
+  const handleQuickEmbedModelChange = (
+    embedProvider: ProviderId,
+    embedModel: string,
+    dimensions: number,
+  ) => {
+    const next: ModelSelectionState = {
+      ...selection,
+      policy: 'manual',
+      embedProvider,
+      embedModel,
+      dimensions,
+    };
+    setSelection(next);
+    handleApplySelection('manual', next).catch(() => undefined);
+  };
+
   const handleUpdateChromaTarget = async (next: typeof chromaTarget) => {
     setChromaTarget(next);
     await refreshCollections(next);
@@ -623,6 +655,7 @@ export default function App() {
 
       <div className="flex-1 flex flex-col lg:flex-row min-h-0">
         <Sidebar
+          providers={providers}
           selection={selection}
           chromaStatus={chromaStatus}
           collections={collections}
@@ -638,6 +671,9 @@ export default function App() {
             }
           }}
           onDeleteDocument={handleDeleteDocument}
+          onChangePolicy={handleQuickPolicyChange}
+          onChangeChatModel={handleQuickChatModelChange}
+          onChangeEmbedModel={handleQuickEmbedModelChange}
           onOpenModelsModal={() => setModalView('models')}
           onOpenChromaModal={() => setModalView('chroma')}
           onExportBundle={handleExportBundle}
@@ -650,6 +686,7 @@ export default function App() {
           {activeTab === 'upload' && (
             <UploadAndTunerTab
               presets={presets}
+              providers={providers}
               selection={selection}
               draftFiles={draftFiles}
               selectedDraftId={selectedDraftId}
@@ -660,6 +697,9 @@ export default function App() {
               isIndexing={isIndexing}
               indexingStage={indexingStage}
               errorMessage={errorBanner}
+              onChangeChatModel={handleQuickChatModelChange}
+              onChangeEmbedModel={handleQuickEmbedModelChange}
+              onOpenModelsModal={() => setModalView('models')}
               onChangeChunkConfig={setChunkConfig}
               onChangeTargetCollection={setActiveCollection}
               onToggleFingerprintCollection={setUseFingerprintCollection}
@@ -699,10 +739,12 @@ export default function App() {
               collectionName={activeCollection}
               records={collectionRecords}
               presets={presets}
+              providers={providers}
               selection={selection}
               lastResult={lastQueryResult}
               isQuerying={isQuerying}
               errorMessage={errorBanner}
+              onChangeChatModel={handleQuickChatModelChange}
               onRunQuery={handleRunRouterQuery}
               onInspectNode={handleInspectNode}
             />

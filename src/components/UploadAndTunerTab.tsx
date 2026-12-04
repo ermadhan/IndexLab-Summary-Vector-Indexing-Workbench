@@ -1,16 +1,20 @@
 import React, { useMemo, useState } from 'react';
-import { ArrowRight, FileUp, Layers, Play, Sparkles, X } from 'lucide-react';
+import { ArrowRight, FileUp, Layers, Play, SlidersHorizontal, Sparkles, X } from 'lucide-react';
 import { chunkTextDeterministic, fastDeterministicHash } from '../lib/chunker';
 import type {
   ChunkConfig,
   ChunkStrategy,
   DraftFile,
   ModelSelectionState,
+  ProviderId,
+  ProviderStatusItem,
   SamplePreset,
 } from '../types/indexing';
+import { ChatModelSelect, EmbedModelSelect } from './ModelPickerControls';
 
 interface UploadAndTunerTabProps {
   presets: SamplePreset[];
+  providers: ProviderStatusItem[];
   selection: ModelSelectionState;
   draftFiles: DraftFile[];
   selectedDraftId: string | null;
@@ -21,6 +25,9 @@ interface UploadAndTunerTabProps {
   isIndexing: boolean;
   indexingStage: string | null;
   errorMessage: string | null;
+  onChangeChatModel: (provider: ProviderId, modelId: string) => void;
+  onChangeEmbedModel: (provider: ProviderId, modelId: string, dimensions: number) => void;
+  onOpenModelsModal: () => void;
   onChangeChunkConfig: (next: ChunkConfig) => void;
   onChangeTargetCollection: (name: string) => void;
   onToggleFingerprintCollection: (value: boolean) => void;
@@ -37,6 +44,7 @@ const ACCEPTED_EXTENSIONS =
 
 export const UploadAndTunerTab: React.FC<UploadAndTunerTabProps> = ({
   presets,
+  providers,
   selection,
   draftFiles,
   selectedDraftId,
@@ -47,6 +55,9 @@ export const UploadAndTunerTab: React.FC<UploadAndTunerTabProps> = ({
   isIndexing,
   indexingStage,
   errorMessage,
+  onChangeChatModel,
+  onChangeEmbedModel,
+  onOpenModelsModal,
   onChangeChunkConfig,
   onChangeTargetCollection,
   onToggleFingerprintCollection,
@@ -110,18 +121,38 @@ export const UploadAndTunerTab: React.FC<UploadAndTunerTabProps> = ({
 
       {/* Quick-Start Examples matching example2.py & Multi-Doc LLM Reasoning */}
       <section className="rounded-xl border border-slate-200 bg-white p-5">
-        <div className="flex flex-wrap items-baseline justify-between gap-2 mb-4">
+        <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
           <div>
             <h2 className="text-base font-semibold text-slate-900">
               Built-In ChromaDB &amp; LLM Reasoning Examples
             </h2>
             <p className="text-xs text-slate-500 mt-0.5">
-              Index curated single or multi-document presets directly into ChromaDB using your active model policy and inspect Summary + Vector routing.
+              Pick your reasoning LLM and embedding model below, then index curated presets or your own files into ChromaDB.
             </p>
           </div>
-          <span className="text-xs font-mono text-slate-500">
-            Active: {selection.chatModel} · {selection.embedModel}
-          </span>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <ChatModelSelect
+              providers={providers}
+              selection={selection}
+              onChangeChatModel={onChangeChatModel}
+              className="rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs font-mono text-slate-800 max-w-[230px] focus:border-blue-500 focus:bg-white focus:outline-none"
+            />
+            <EmbedModelSelect
+              providers={providers}
+              selection={selection}
+              onChangeEmbedModel={onChangeEmbedModel}
+              className="rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs font-mono text-slate-800 max-w-[210px] focus:border-blue-500 focus:bg-white focus:outline-none"
+            />
+            <button
+              type="button"
+              onClick={onOpenModelsModal}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap"
+            >
+              <SlidersHorizontal className="h-3.5 w-3.5 text-slate-500" aria-hidden="true" />
+              Policy
+            </button>
+          </div>
         </div>
 
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
