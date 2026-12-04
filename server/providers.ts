@@ -539,6 +539,25 @@ function getOpenAiCompatEndpoint(provider: ProviderId, overrides?: { aicreditsBa
   return { baseUrl: cfg.baseUrl, apiKey: cfg.apiKey };
 }
 
+async function withGeminiRetry<T>(fn: () => Promise<T>, maxAttempts = 3): Promise<T> {
+  let lastError: unknown;
+  for (let attempt = 0; attempt < maxAttempts; attempt++) {
+    try {
+      return await fn();
+    } catch (err) {
+      lastError = err;
+      const msg = err instanceof Error ? err.message : String(err);
+      const isTransient = msg.includes('503') || msg.includes('UNAVAILABLE') || msg.includes('429') || msg.includes('RESOURCE_EXHAUSTED');
+      if (!isTransient || attempt === maxAttempts - 1) {
+        throw err;
+      }
+      const delayMs = 600 * Math.pow(2, attempt);
+      await new Promise((resolve) => setTimeout(resolve, delayMs));
+    }
+  }
+  throw lastError;
+}
+
 export async function generateText(params: {
   provider: ProviderId;
   model: string;
@@ -548,13 +567,15 @@ export async function generateText(params: {
 }): Promise<string> {
   if (params.provider === 'gemini') {
     const ai = getGeminiClient();
-    const response = await ai.models.generateContent({
-      model: params.model || 'gemini-4-hydrogen',
-      contents: params.prompt,
-      config: {
-        systemInstruction: params.systemInstruction,
-      },
-    });
+    const response = await withGeminiRetry(() =>
+      ai.models.generateContent({
+        model: params.model || 'gemini-4-hydrogen',
+        contents: params.prompt,
+        config: {
+          systemInstruction: params.systemInstruction,
+        },
+      }),
+    );
     return (response.text ?? '').trim();
   }
 
@@ -617,42 +638,44 @@ export async function generateSummaryIndex(params: {
 
   if (params.provider === 'gemini') {
     const ai = getGeminiClient();
-    const response = await ai.models.generateContent({
-      model: params.model || 'gemini-4-hydrogen',
-      contents: `Analyze the document "${params.fileName}" segmented into chunks below and build a hierarchical Summary Index.\n\n${joinedPreview}`,
-      config: {
-        systemInstruction:
-          'You construct crisp, factual SummaryIndex structures for RAG retrieval. Ground every statement in the provided text and cite exact chunk IDs.',
-        responseMimeType: 'application/json',
-        responseSchema: {
-          type: Type.OBJECT,
-          properties: {
-            documentType: { type: Type.STRING, description: 'Document category, e.g., Resume / CV, Technical Spec, Runbook, Code Module' },
-            executiveSummary: { type: Type.STRING, description: 'Concise 2-4 sentence executive abstract of the whole file.' },
-            treeSummary: { type: Type.STRING, description: 'Tree-summarized synthesis combining all sections for SummaryIndex queries.' },
-            keyThemes: {
-              type: Type.ARRAY,
-              items: { type: Type.STRING },
-              description: '3 to 6 concise topic labels.',
-            },
-            sections: {
-              type: Type.ARRAY,
-              items: {
-                type: Type.OBJECT,
-                properties: {
-                  title: { type: Type.STRING },
-                  summary: { type: Type.STRING },
-                  keywords: { type: Type.ARRAY, items: { type: Type.STRING } },
-                  chunkIds: { type: Type.ARRAY, items: { type: Type.STRING } },
+    const response = await withGeminiRetry(() =>
+      ai.models.generateContent({
+        model: params.model || 'gemini-4-hydrogen',
+        contents: `Analyze the document "${params.fileName}" segmented into chunks below and build a hierarchical Summary Index.\n\n${joinedPreview}`,
+        config: {
+          systemInstruction:
+            'You construct crisp, factual SummaryIndex structures for RAG retrieval. Ground every statement in the provided text and cite exact chunk IDs.',
+          responseMimeType: 'application/json',
+          responseSchema: {
+            type: Type.OBJECT,
+            properties: {
+              documentType: { type: Type.STRING, description: 'Document category, e.g., Resume / CV, Technical Spec, Runbook, Code Module' },
+              executiveSummary: { type: Type.STRING, description: 'Concise 2-4 sentence executive abstract of the whole file.' },
+              treeSummary: { type: Type.STRING, description: 'Tree-summarized synthesis combining all sections for SummaryIndex queries.' },
+              keyThemes: {
+                type: Type.ARRAY,
+                items: { type: Type.STRING },
+                description: '3 to 6 concise topic labels.',
+              },
+              sections: {
+                type: Type.ARRAY,
+                items: {
+                  type: Type.OBJECT,
+                  properties: {
+                    title: { type: Type.STRING },
+                    summary: { type: Type.STRING },
+                    keywords: { type: Type.ARRAY, items: { type: Type.STRING } },
+                    chunkIds: { type: Type.ARRAY, items: { type: Type.STRING } },
+                  },
+                  required: ['title', 'summary', 'keywords', 'chunkIds'],
                 },
-                required: ['title', 'summary', 'keywords', 'chunkIds'],
               },
             },
+            required: ['documentType', 'executiveSummary', 'treeSummary', 'keyThemes', 'sections'],
           },
-          required: ['documentType', 'executiveSummary', 'treeSummary', 'keyThemes', 'sections'],
         },
-      },
-    });
+      }),
+    );
 
     const parsed = JSON.parse((response.text ?? '{}').trim()) as {
       documentType?: string;
@@ -733,22 +756,24 @@ Return option index (1 or 2) and a concise reason.`;
 
   if (params.provider === 'gemini') {
     const ai = getGeminiClient();
-    const response = await ai.models.generateContent({
-      model: params.model || 'gemini-4-hydrogen',
-      contents: promptText,
-      config: {
-        systemInstruction: 'You are a LlamaIndex PydanticSingleSelector routing between Tool 1 (summary_tool) and Tool 2 (vector_tool).',
-        responseMimeType: 'application/json',
-        responseSchema: {
-          type: Type.OBJECT,
-          properties: {
-            index: { type: Type.INTEGER, description: '1 for summary_tool, 2 for vector_tool' },
-            reason: { type: Type.STRING, description: 'Short 1-sentence reason for selecting this tool.' },
+    const response = await withGeminiRetry(() =>
+      ai.models.generateContent({
+        model: params.model || 'gemini-4-hydrogen',
+        contents: promptText,
+        config: {
+          systemInstruction: 'You are a LlamaIndex PydanticSingleSelector routing between Tool 1 (summary_tool) and Tool 2 (vector_tool).',
+          responseMimeType: 'application/json',
+          responseSchema: {
+            type: Type.OBJECT,
+            properties: {
+              index: { type: Type.INTEGER, description: '1 for summary_tool, 2 for vector_tool' },
+              reason: { type: Type.STRING, description: 'Short 1-sentence reason for selecting this tool.' },
+            },
+            required: ['index', 'reason'],
           },
-          required: ['index', 'reason'],
         },
-      },
-    });
+      }),
+    );
     const parsed = JSON.parse((response.text ?? '{}').trim()) as { index?: number; reason?: string };
     const index: 1 | 2 = parsed.index === 1 ? 1 : 2;
     return {
@@ -797,22 +822,24 @@ Synthesize a clear, accurate answer grounded ONLY in the retrieved context above
 
   if (params.provider === 'gemini') {
     const ai = getGeminiClient();
-    const response = await ai.models.generateContent({
-      model: params.model || 'gemini-4-hydrogen',
-      contents: promptText,
-      config: {
-        systemInstruction: 'You are a grounded RAG reasoning synthesizer. Never fabricate facts outside the provided context.',
-        responseMimeType: 'application/json',
-        responseSchema: {
-          type: Type.OBJECT,
-          properties: {
-            answer: { type: Type.STRING },
-            reasoningSteps: { type: Type.ARRAY, items: { type: Type.STRING } },
+    const response = await withGeminiRetry(() =>
+      ai.models.generateContent({
+        model: params.model || 'gemini-4-hydrogen',
+        contents: promptText,
+        config: {
+          systemInstruction: 'You are a grounded RAG reasoning synthesizer. Never fabricate facts outside the provided context.',
+          responseMimeType: 'application/json',
+          responseSchema: {
+            type: Type.OBJECT,
+            properties: {
+              answer: { type: Type.STRING },
+              reasoningSteps: { type: Type.ARRAY, items: { type: Type.STRING } },
+            },
+            required: ['answer', 'reasoningSteps'],
           },
-          required: ['answer', 'reasoningSteps'],
         },
-      },
-    });
+      }),
+    );
     const parsed = JSON.parse((response.text ?? '{}').trim()) as { answer?: string; reasoningSteps?: string[] };
     return {
       answer: parsed.answer || 'No grounded answer could be generated.',
@@ -856,14 +883,16 @@ export async function embedTexts(params: {
     const batchSize = 20;
     for (let i = 0; i < params.texts.length; i += batchSize) {
       const slice = params.texts.slice(i, i + batchSize);
-      const result = await ai.models.embedContent({
-        model: params.model || 'gemini-embedding-2',
-        contents: slice,
-        config: {
-          outputDimensionality: params.dimensions ?? 768,
-          taskType: params.mode === 'query' ? 'RETRIEVAL_QUERY' : 'RETRIEVAL_DOCUMENT',
-        },
-      });
+      const result = await withGeminiRetry(() =>
+        ai.models.embedContent({
+          model: params.model || 'gemini-embedding-2',
+          contents: slice.map((text) => ({ parts: [{ text }] })),
+          config: {
+            outputDimensionality: params.dimensions ?? 768,
+            taskType: params.mode === 'query' ? 'RETRIEVAL_QUERY' : 'RETRIEVAL_DOCUMENT',
+          },
+        }),
+      );
       const embeddings = result.embeddings ?? [];
       for (const emb of embeddings) {
         if (Array.isArray(emb.values)) {
