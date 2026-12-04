@@ -53,7 +53,22 @@ export const RouterQueryLabTab: React.FC<RouterQueryLabTabProps> = ({
   const suggestedQueries = useMemo(() => {
     const fileSet = new Set(availableFiles);
     const matchingPreset = presets.find((p) => p.files.some((f) => fileSet.has(f.fileName)));
-    return matchingPreset ? matchingPreset.suggestedQueries : presets[0]?.suggestedQueries ?? [];
+    if (matchingPreset) return matchingPreset.suggestedQueries;
+    if (availableFiles.length > 1) {
+      return [
+        {
+          label: `Summarize & synthesize all ${availableFiles.length} documents`,
+          query: 'Provide an integrated summary covering the key themes across all documents in this collection.',
+          expectedTool: 'summary_tool' as const,
+        },
+        {
+          label: 'Compare specific details across files',
+          query: 'What key facts, metrics, or action items differ or connect across these indexed documents?',
+          expectedTool: 'vector_tool' as const,
+        },
+      ];
+    }
+    return presets[0]?.suggestedQueries ?? [];
   }, [presets, availableFiles]);
 
   const handleSubmit = (e: React.FormEvent) => {

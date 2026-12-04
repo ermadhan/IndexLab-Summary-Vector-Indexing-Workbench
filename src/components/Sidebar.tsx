@@ -164,7 +164,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                         <span className="truncate font-mono text-[11px]">{col.name}</span>
                       </div>
                       <div className="mt-0.5 text-[11px] text-slate-500 font-mono tabular-nums">
-                        {col.recordCount} vectors · {col.backend}
+                        {col.documentNames.length} docs · {col.recordCount} vectors · {col.backend}
                       </div>
                     </button>
 
@@ -237,7 +237,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                       }`}
                     >
                       {doc.vectorRecords.filter((r) => r.recordType === 'chunk').length} chunks ·{' '}
-                      {doc.dimensions}d
+                      {doc.collectionName}
                     </div>
                   </button>
                   <button

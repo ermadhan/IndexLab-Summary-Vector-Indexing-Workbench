@@ -233,6 +233,15 @@ def load_nodes_from_chroma_or_file(collection_name: str) -> list[TextNode]:
         if nodes:
             return nodes
 
+    docs_dir = Path(__file__).with_name("docs")
+    if docs_dir.is_dir():
+        docs = SimpleDirectoryReader(input_dir=str(docs_dir), recursive=True).load_data()
+        if docs:
+            return SentenceSplitter(
+                chunk_size=1024,
+                id_func=lambda i, document: f"{document.hash}-{i}",
+            ).get_nodes_from_documents(docs)
+
     for candidate in ("MadhanmohanS.pdf", "MadhanmohanS_Resume.md"):
         local_path = Path(__file__).with_name(candidate)
         if local_path.exists():
@@ -243,7 +252,7 @@ def load_nodes_from_chroma_or_file(collection_name: str) -> list[TextNode]:
             ).get_nodes_from_documents(docs)
 
     raise FileNotFoundError(
-        f"Collection '{collection_name}' not found in ChromaDB and no local sample file present. "
+        f"Collection '{collection_name}' not found in ChromaDB and no local ./docs or sample file present. "
         "Run hydrate_chroma.py with your exported collection JSON or connect CHROMA_URL."
     )
 

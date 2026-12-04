@@ -60,6 +60,28 @@ export interface ChunkConfig {
   overlap: number;
 }
 
+export interface DraftFile {
+  id: string;
+  fileName: string;
+  fileType: string;
+  fileSize: number;
+  rawText: string;
+}
+
+export interface BatchParseResponse {
+  files: Array<{
+    fileName: string;
+    fileType: string;
+    fileSize: number;
+    docHash: string;
+    rawText: string;
+  }>;
+  errors?: Array<{
+    fileName: string;
+    error: string;
+  }>;
+}
+
 export interface RawChunkPreview {
   id: string;
   index: number;

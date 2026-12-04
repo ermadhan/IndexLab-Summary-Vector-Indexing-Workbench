@@ -31,6 +31,7 @@ export const VectorSimilarityTab: React.FC<VectorSimilarityTabProps> = ({
 }) => {
   const [searchText, setSearchText] = useState('');
   const [typeFilter, setTypeFilter] = useState<RecordType | 'all'>('all');
+  const [fileFilter, setFileFilter] = useState<string>('all');
   const [edgeThreshold, setEdgeThreshold] = useState(0.76);
   const [showEdges, setShowEdges] = useState(true);
   const [showRawNodeContent, setShowRawNodeContent] = useState(false);
@@ -42,22 +43,42 @@ export const VectorSimilarityTab: React.FC<VectorSimilarityTabProps> = ({
     }
   }, [records, selectedNodeId, onSelectNode]);
 
+  useEffect(() => {
+    setFileFilter('all');
+  }, [collectionName]);
+
+  const docNames = useMemo(
+    () => Array.from(new Set(records.map((r) => r.fileName))),
+    [records],
+  );
+
   const docColorMap = useMemo(() => {
-    const names = Array.from(new Set(records.map((r) => r.fileName)));
     const map = new Map<string, string>();
-    names.forEach((name, idx) => {
+    docNames.forEach((name, idx) => {
       map.set(name, DOC_COLORS[idx % DOC_COLORS.length]);
     });
     return map;
-  }, [records]);
+  }, [docNames]);
 
   const similarityMatrix = useMemo(() => {
-    const subset = records.slice(0, 24);
+    let subset: VectorRecord[];
+    if (records.length <= 24) {
+      subset = records;
+    } else if (docNames.length > 1) {
+      const perDoc = Math.max(2, Math.floor(24 / docNames.length));
+      subset = [];
+      for (const name of docNames) {
+        subset.push(...records.filter((r) => r.fileName === name).slice(0, perDoc));
+      }
+      subset = subset.slice(0, 24);
+    } else {
+      subset = records.slice(0, 24);
+    }
     return {
       subset,
       matrix: computeSimilarityMatrix(subset),
     };
-  }, [records]);
+  }, [records, docNames]);
 
   const edges = useMemo(() => {
     if (!showEdges || records.length < 2) return [];
@@ -78,6 +99,7 @@ export const VectorSimilarityTab: React.FC<VectorSimilarityTabProps> = ({
     const q = searchText.trim().toLowerCase();
     return records.filter((r) => {
       if (typeFilter !== 'all' && r.recordType !== typeFilter) return false;
+      if (fileFilter !== 'all' && r.fileName !== fileFilter) return false;
       if (!q) return true;
       return (
         r.id.toLowerCase().includes(q) ||
@@ -85,7 +107,7 @@ export const VectorSimilarityTab: React.FC<VectorSimilarityTabProps> = ({
         r.text.toLowerCase().includes(q)
       );
     });
-  }, [records, searchText, typeFilter]);
+  }, [records, searchText, typeFilter, fileFilter]);
 
   const activeRecord = useMemo(
     () => records.find((r) => r.id === selectedNodeId) ?? records[0] ?? null,
@@ -348,7 +370,7 @@ export const VectorSimilarityTab: React.FC<VectorSimilarityTabProps> = ({
       <div className="grid grid-cols-1 xl:grid-cols-12 gap-6 items-start">
         <section className="xl:col-span-7 rounded-xl border border-slate-200 bg-white overflow-hidden">
           <div className="p-4 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3">
-            <div className="relative flex-1 min-w-[200px]">
+            <div className="relative flex-1 min-w-[180px]">
               <Search
                 className="absolute left-3 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-slate-400"
                 aria-hidden="true"
@@ -361,6 +383,22 @@ export const VectorSimilarityTab: React.FC<VectorSimilarityTabProps> = ({
                 className="w-full rounded-lg border border-slate-200 bg-slate-50 pl-8 pr-3 py-1.5 text-xs text-slate-800 focus:border-blue-500 focus:bg-white focus:outline-none"
               />
             </div>
+
+            {docNames.length > 1 && (
+              <select
+                value={fileFilter}
+                onChange={(e) => setFileFilter(e.target.value)}
+                aria-label="Filter by source file"
+                className="rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs text-slate-800 max-w-[180px]"
+              >
+                <option value="all">All Files ({docNames.length})</option>
+                {docNames.map((name) => (
+                  <option key={name} value={name}>
+                    {name}
+                  </option>
+                ))}
+              </select>
+            )}
 
             <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-lg">
               {(

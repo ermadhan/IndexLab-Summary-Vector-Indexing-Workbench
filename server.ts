@@ -349,6 +349,111 @@ async function startServer() {
     }
   });
 
+  app.post('/api/parse-batch', upload.array('files', 25), async (req: Request, res: Response) => {
+    try {
+      const uploadedFiles = (req.files as Express.Multer.File[] | undefined) ?? [];
+      if (uploadedFiles.length === 0) {
+        res.status(400).json({ error: 'No files provided.' });
+        return;
+      }
+
+      const files: Array<{
+        fileName: string;
+        fileType: string;
+        fileSize: number;
+        docHash: string;
+        rawText: string;
+      }> = [];
+      const errors: Array<{ fileName: string; error: string }> = [];
+
+      for (const file of uploadedFiles) {
+        try {
+          const { rawText, fileType } = await extractTextFromUploadedFile(
+            file.buffer,
+            file.originalname,
+          );
+          const docHash = crypto
+            .createHash('sha256')
+            .update(`${file.originalname}:${rawText}`, 'utf8')
+            .digest('hex')
+            .slice(0, 16);
+
+          files.push({
+            fileName: file.originalname,
+            fileType,
+            fileSize: file.size,
+            docHash,
+            rawText,
+          });
+        } catch (err) {
+          errors.push({
+            fileName: file.originalname,
+            error: err instanceof Error ? err.message : 'Failed to extract text.',
+          });
+        }
+      }
+
+      if (files.length === 0) {
+        res.status(400).json({
+          error: errors.map((e) => `${e.fileName}: ${e.error}`).join('; ') || 'No readable files found.',
+          errors,
+        });
+        return;
+      }
+
+      res.json({ files, ...(errors.length > 0 ? { errors } : {}) });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Failed to parse uploaded files.' });
+    }
+  });
+
+  app.post('/api/index/fingerprint', (req: Request, res: Response) => {
+    try {
+      const { files, chunkConfig, selection } = req.body as {
+        files: Array<{ fileName: string; rawText: string }>;
+        chunkConfig: ChunkConfig;
+        selection: ModelSelectionState;
+      };
+      if (!Array.isArray(files) || files.length === 0) {
+        res.status(400).json({ error: 'At least one file is required to compute fingerprint.' });
+        return;
+      }
+
+      const allNodes: Array<{ id: string; text: string }> = [];
+      for (const file of files) {
+        if (!file.rawText?.trim() || !file.fileName) continue;
+        const docHash = crypto
+          .createHash('sha256')
+          .update(`${file.fileName}:${file.rawText}`, 'utf8')
+          .digest('hex')
+          .slice(0, 16);
+        const chunks = chunkTextDeterministic(file.rawText, docHash, chunkConfig);
+        for (const c of chunks) {
+          allNodes.push({ id: c.id, text: c.text });
+        }
+      }
+
+      if (allNodes.length === 0) {
+        res.status(400).json({ error: 'No non-empty chunks produced across provided files.' });
+        return;
+      }
+
+      const fingerprint = computeChromaFingerprint({
+        embedProvider: selection.embedProvider,
+        embedModel: selection.embedModel,
+        dimensions: selection.dimensions,
+        nodes: allNodes,
+      });
+
+      res.json({
+        fingerprint,
+        collectionName: `rag-${fingerprint.slice(0, 56)}`,
+      });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Failed to compute collection fingerprint.' });
+    }
+  });
+
   app.post('/api/index/build', async (req: Request, res: Response) => {
     try {
       const body = req.body as {
@@ -402,7 +507,31 @@ async function startServer() {
         chunkSize: 1024,
         overlap: 120,
       };
-      const targetCol = collectionName?.trim() || preset.collectionHint;
+      let targetCol = collectionName?.trim() || preset.collectionHint;
+
+      if (useFingerprintCollection) {
+        const allNodes: Array<{ id: string; text: string }> = [];
+        for (const file of preset.files) {
+          const docHash = crypto
+            .createHash('sha256')
+            .update(`${file.fileName}:${file.content}`, 'utf8')
+            .digest('hex')
+            .slice(0, 16);
+          const chunks = chunkTextDeterministic(file.content, docHash, effectiveChunk);
+          for (const c of chunks) {
+            allNodes.push({ id: c.id, text: c.text });
+          }
+        }
+        if (allNodes.length > 0) {
+          const fp = computeChromaFingerprint({
+            embedProvider: selection.embedProvider,
+            embedModel: selection.embedModel,
+            dimensions: selection.dimensions,
+            nodes: allNodes,
+          });
+          targetCol = `rag-${fp.slice(0, 56)}`;
+        }
+      }
 
       const documents: IndexedDocument[] = [];
       for (const file of preset.files) {
@@ -413,7 +542,7 @@ async function startServer() {
           rawText: file.content,
           chunkConfig: effectiveChunk,
           collectionName: targetCol,
-          useFingerprintCollection: Boolean(useFingerprintCollection && preset.files.length === 1),
+          useFingerprintCollection: false,
           selection,
           overrides,
           chromaTarget,

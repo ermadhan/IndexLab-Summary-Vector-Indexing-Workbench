@@ -6,7 +6,7 @@ A cross-platform (Windows, macOS, Linux) document indexing and RAG workbench tha
 
 ## Features
 
-- **Multi-Format File Ingestion**: Parses `.pdf`, `.docx`, `.txt`, `.md`, `.csv`, `.json`, and source code files (`.py`, `.ts`, `.tsx`, `.js`, `.go`, `.rs`, `.java`, `.c`, `.cpp`, `.sql`, `.yaml`, etc.).
+- **Multi-Format & Multi-Document Ingestion**: Upload and batch-index up to 25 files per run (`.pdf`, `.docx`, `.txt`, `.md`, `.csv`, `.json`, and source code files `.py`, `.ts`, `.tsx`, `.js`, `.go`, `.rs`, `.java`, `.c`, `.cpp`, `.sql`, `.yaml`, etc.) into a shared ChromaDB collection.
 - **Live Chunk Tuning**: Interactive controls for **Sentence Splitter**, **Fixed Window**, and **Heading / Code** strategies with configurable chunk size (`256–2048`) and overlap (`0–400`), generating deterministic `{docHash}-{i}` node IDs.
 - **Dual Index Construction**:
   - **Summary Index**: Executive abstract, `tree_summarize` synthesis, key themes, and expandable section nodes linked to source chunks.
@@ -126,7 +126,8 @@ py example2.py
 - `GET /api/health` — Server health and OS platform check.
 - `GET /api/providers/status` — Lists configured providers, model cost/reasoning tiers, live AICredits/Ollama catalogs, and built-in sample presets.
 - `POST /api/providers/resolve` — Resolves optimal chat and embedding models by selected policy (`lowest_cost`, `balanced`, `highest_reasoning`, `local_free`, or `manual`).
-- `POST /api/parse` — Validates and extracts text from uploaded PDF, DOCX, text, Markdown, CSV, JSON, and source code files.
+- `POST /api/parse` and `POST /api/parse-batch` — Validates and extracts text from single or multi-file uploads (PDF, DOCX, text, Markdown, CSV, JSON, and source code files).
+- `POST /api/index/fingerprint` — Computes a shared deterministic `rag-{sha256[:56]}` collection name across a multi-document batch.
 - `POST /api/index/build` — Chunks text, builds the Summary Index, embeds chunks + summary nodes, and upserts LlamaIndex-formatted records into ChromaDB or the local store.
 - `POST /api/example/seed` — Indexes the built-in `example2.py` resume or 3-document operations reasoning preset.
 - `POST /api/chroma/test`, `/api/chroma/collections`, `/api/chroma/collection/records`, `/api/chroma/sync`, `/api/chroma/import`, `DELETE /api/chroma/collection/:name` — Collection management, sync, and JSON hydration.

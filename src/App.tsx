@@ -15,10 +15,12 @@ import {
   validateImportedBundle,
 } from './lib/indexedDb';
 import type {
+  BatchParseResponse,
   ChromaCollectionSummary,
   ChromaConnectionStatus,
   ChunkConfig,
   CriteriaPolicy,
+  DraftFile,
   IndexedDocument,
   ModelSelectionState,
   ProviderStatusItem,
@@ -80,12 +82,8 @@ export default function App() {
   const [activeDocId, setActiveDocId] = useState<string | null>(null);
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
 
-  const [draftFile, setDraftFile] = useState<{
-    fileName: string;
-    fileType: string;
-    fileSize: number;
-    rawText: string;
-  } | null>(null);
+  const [draftFiles, setDraftFiles] = useState<DraftFile[]>([]);
+  const [selectedDraftId, setSelectedDraftId] = useState<string | null>(null);
 
   const [chunkConfig, setChunkConfig] = useState<ChunkConfig>({
     strategy: 'sentence',
@@ -105,9 +103,19 @@ export default function App() {
   const [pythonBundle, setPythonBundle] = useState<PythonExportBundle | null>(null);
   const [modalView, setModalView] = useState<'models' | 'chroma' | null>(null);
 
+  const collectionDocuments = useMemo(
+    () => documents.filter((d) => d.collectionName === activeCollection),
+    [documents, activeCollection],
+  );
+
   const activeDocument = useMemo(
-    () => documents.find((d) => d.id === activeDocId) ?? documents[0] ?? null,
-    [documents, activeDocId],
+    () =>
+      collectionDocuments.find((d) => d.id === activeDocId) ??
+      documents.find((d) => d.id === activeDocId) ??
+      collectionDocuments[0] ??
+      documents[0] ??
+      null,
+    [documents, collectionDocuments, activeDocId],
   );
 
   const refreshCollections = useCallback(
@@ -219,30 +227,44 @@ export default function App() {
     refreshPythonBundle(activeCollection, selection).catch(() => undefined);
   }, [activeCollection, selection, refreshPythonBundle]);
 
-  const handleUploadFile = async (file: File) => {
+  const handleUploadFiles = async (incoming: File[]) => {
+    if (incoming.length === 0) return;
     setErrorBanner(null);
     setIsParsing(true);
     setActiveTab('upload');
     try {
       const form = new FormData();
-      form.append('file', file);
-      const res = await fetch('/api/parse', { method: 'POST', body: form });
-      const data = (await res.json()) as {
-        fileName?: string;
-        fileType?: string;
-        fileSize?: number;
-        rawText?: string;
-        error?: string;
-      };
-      if (!res.ok || !data.rawText) {
-        throw new Error(data.error || 'Could not parse uploaded file.');
+      for (const file of incoming) {
+        form.append('files', file);
       }
-      setDraftFile({
-        fileName: data.fileName || file.name,
-        fileType: data.fileType || 'txt',
-        fileSize: data.fileSize || file.size,
-        rawText: data.rawText,
+      const res = await fetch('/api/parse-batch', { method: 'POST', body: form });
+      const data = (await res.json()) as BatchParseResponse & { error?: string };
+      if (!res.ok || !Array.isArray(data.files) || data.files.length === 0) {
+        throw new Error(data.error || 'Could not parse uploaded files.');
+      }
+
+      const parsedItems: DraftFile[] = data.files.map((f, idx) => ({
+        id: `${f.docHash}-${Date.now()}-${idx}`,
+        fileName: f.fileName,
+        fileType: f.fileType,
+        fileSize: f.fileSize,
+        rawText: f.rawText,
+      }));
+
+      setDraftFiles((prev) => {
+        const incomingNames = new Set(parsedItems.map((p) => p.fileName));
+        const kept = prev.filter((p) => !incomingNames.has(p.fileName));
+        return [...kept, ...parsedItems];
       });
+      setSelectedDraftId(parsedItems[0].id);
+
+      if (data.errors && data.errors.length > 0) {
+        setErrorBanner(
+          `Skipped ${data.errors.length} file(s): ${data.errors
+            .map((e) => `${e.fileName} (${e.error})`)
+            .join('; ')}`,
+        );
+      }
     } catch (err) {
       setErrorBanner(err instanceof Error ? err.message : 'File upload failed.');
     } finally {
@@ -250,39 +272,102 @@ export default function App() {
     }
   };
 
+  const handleRemoveDraftFile = (id: string) => {
+    setDraftFiles((prev) => {
+      const next = prev.filter((f) => f.id !== id);
+      if (selectedDraftId === id) {
+        setSelectedDraftId(next[0]?.id ?? null);
+      }
+      return next;
+    });
+  };
+
+  const handleClearDraftFiles = () => {
+    setDraftFiles([]);
+    setSelectedDraftId(null);
+  };
+
   const handleBuildIndex = async () => {
-    if (!draftFile) return;
+    if (draftFiles.length === 0) return;
     setErrorBanner(null);
     setIsIndexing(true);
-    setIndexingStage('Generating SummaryIndex & embedding chunks into ChromaDB...');
     try {
-      const res = await fetch('/api/index/build', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          ...draftFile,
-          chunkConfig,
-          collectionName: activeCollection,
-          useFingerprintCollection,
-          selection,
-          overrides: endpointOverrides,
-          chromaTarget,
-        }),
-      });
-      const data = (await res.json()) as { document?: IndexedDocument; error?: string };
-      if (!res.ok || !data.document) {
-        throw new Error(data.error || 'Failed to build indexes.');
+      let targetCollectionName = activeCollection;
+      if (useFingerprintCollection) {
+        setIndexingStage('Computing shared rag-sha256 collection fingerprint...');
+        const fpRes = await fetch('/api/index/fingerprint', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            files: draftFiles.map((f) => ({ fileName: f.fileName, rawText: f.rawText })),
+            chunkConfig,
+            selection,
+          }),
+        });
+        const fpData = (await fpRes.json()) as { collectionName?: string; error?: string };
+        if (!fpRes.ok || !fpData.collectionName) {
+          throw new Error(fpData.error || 'Failed to compute collection fingerprint.');
+        }
+        targetCollectionName = fpData.collectionName;
       }
 
-      const doc = data.document;
-      await saveDocumentToIndexedDb(doc);
-      setDocuments((prev) => [doc, ...prev.filter((d) => d.id !== doc.id)]);
-      setActiveDocId(doc.id);
-      setActiveCollection(doc.collectionName);
-      setSelectedNodeId(doc.vectorRecords[0]?.id ?? null);
-      await refreshCollections(chromaTarget, doc.collectionName);
-      setActiveTab('summary');
+      const builtDocs: IndexedDocument[] = [];
+      for (let i = 0; i < draftFiles.length; i++) {
+        const draft = draftFiles[i];
+        setIndexingStage(
+          draftFiles.length > 1
+            ? `Indexing ${i + 1} of ${draftFiles.length}: ${draft.fileName}...`
+            : `Generating SummaryIndex & embedding "${draft.fileName}" into ChromaDB...`,
+        );
+
+        const res = await fetch('/api/index/build', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            fileName: draft.fileName,
+            fileType: draft.fileType,
+            fileSize: draft.fileSize,
+            rawText: draft.rawText,
+            chunkConfig,
+            collectionName: targetCollectionName,
+            useFingerprintCollection: false,
+            selection,
+            overrides: endpointOverrides,
+            chromaTarget,
+          }),
+        });
+        const data = (await res.json()) as { document?: IndexedDocument; error?: string };
+        if (!res.ok || !data.document) {
+          throw new Error(
+            data.error
+              ? `${draft.fileName}: ${data.error}`
+              : `Failed to index "${draft.fileName}".`,
+          );
+        }
+
+        const doc = data.document;
+        builtDocs.push(doc);
+        await saveDocumentToIndexedDb(doc);
+        setDocuments((prev) => [
+          doc,
+          ...prev.filter(
+            (d) =>
+              d.id !== doc.id &&
+              !(d.fileName === doc.fileName && d.collectionName === doc.collectionName),
+          ),
+        ]);
+      }
+
+      if (builtDocs.length > 0) {
+        const lastDoc = builtDocs[builtDocs.length - 1];
+        setActiveDocId(builtDocs[0].id);
+        setActiveCollection(lastDoc.collectionName);
+        setSelectedNodeId(builtDocs[0].vectorRecords[0]?.id ?? null);
+        await refreshCollections(chromaTarget, lastDoc.collectionName);
+        setActiveTab('summary');
+      }
     } catch (err) {
+      await refreshCollections(chromaTarget).catch(() => undefined);
       setErrorBanner(err instanceof Error ? err.message : 'Indexing pipeline failed.');
     } finally {
       setIsIndexing(false);
@@ -500,11 +585,12 @@ export default function App() {
       <input
         ref={globalFileInputRef}
         type="file"
+        multiple
         accept=".pdf,.docx,.txt,.md,.markdown,.csv,.json,.ts,.tsx,.js,.jsx,.py,.go,.rs,.java,.c,.cpp,.h,.cs,.rb,.php,.sql,.yaml,.yml,.toml,.xml,.html,.css,.sh,.ps1,.bat,.log"
         className="hidden"
         onChange={(e) => {
-          const file = e.target.files?.[0];
-          if (file) handleUploadFile(file);
+          const selected = Array.from(e.target.files ?? []);
+          if (selected.length > 0) handleUploadFiles(selected);
           e.target.value = '';
         }}
       />
@@ -565,7 +651,8 @@ export default function App() {
             <UploadAndTunerTab
               presets={presets}
               selection={selection}
-              draftFile={draftFile}
+              draftFiles={draftFiles}
+              selectedDraftId={selectedDraftId}
               chunkConfig={chunkConfig}
               targetCollection={activeCollection}
               useFingerprintCollection={useFingerprintCollection}
@@ -576,7 +663,10 @@ export default function App() {
               onChangeChunkConfig={setChunkConfig}
               onChangeTargetCollection={setActiveCollection}
               onToggleFingerprintCollection={setUseFingerprintCollection}
-              onUploadFile={handleUploadFile}
+              onUploadFiles={handleUploadFiles}
+              onSelectDraftFile={setSelectedDraftId}
+              onRemoveDraftFile={handleRemoveDraftFile}
+              onClearDraftFiles={handleClearDraftFiles}
               onBuildIndex={handleBuildIndex}
               onRunSamplePreset={handleRunSamplePreset}
             />
@@ -585,6 +675,9 @@ export default function App() {
           {activeTab === 'summary' && (
             <SummaryIndexTab
               document={activeDocument}
+              collectionDocuments={collectionDocuments}
+              collectionName={activeCollection}
+              onSelectDocument={setActiveDocId}
               onInspectNode={handleInspectNode}
               onGoToUpload={() => setActiveTab('upload')}
             />
