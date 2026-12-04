@@ -455,6 +455,8 @@ async function startServer() {
   });
 
   app.post('/api/index/build', async (req: Request, res: Response) => {
+    req.setTimeout(600_000);
+    res.setTimeout(600_000);
     try {
       const body = req.body as {
         fileName: string;
@@ -482,6 +484,8 @@ async function startServer() {
   });
 
   app.post('/api/example/seed', async (req: Request, res: Response) => {
+    req.setTimeout(600_000);
+    res.setTimeout(600_000);
     try {
       const {
         presetId,

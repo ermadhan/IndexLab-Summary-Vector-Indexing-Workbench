@@ -539,23 +539,136 @@ function getOpenAiCompatEndpoint(provider: ProviderId, overrides?: { aicreditsBa
   return { baseUrl: cfg.baseUrl, apiKey: cfg.apiKey };
 }
 
-async function withGeminiRetry<T>(fn: () => Promise<T>, maxAttempts = 3): Promise<T> {
-  let lastError: unknown;
+interface ParsedGeminiError {
+  code?: number;
+  status?: string;
+  message: string;
+  isDailyQuota: boolean;
+  isPerMinuteQuota: boolean;
+  isTransient: boolean;
+  retryDelayMs?: number;
+}
+
+function parseGeminiErrorInfo(err: unknown): ParsedGeminiError {
+  const raw = err instanceof Error ? err.message : String(err);
+  let code: number | undefined;
+  let status: string | undefined;
+  let message = raw;
+  const quotaIds: string[] = [];
+  let retryDelayMs: number | undefined;
+
+  try {
+    const startIdx = raw.indexOf('{');
+    if (startIdx >= 0) {
+      const jsonObj = JSON.parse(raw.slice(startIdx)) as {
+        error?: {
+          code?: number;
+          status?: string;
+          message?: string;
+          details?: Array<{
+            '@type'?: string;
+            retryDelay?: string;
+            violations?: Array<{ quotaId?: string; description?: string }>;
+          }>;
+        };
+      };
+      if (jsonObj.error) {
+        code = jsonObj.error.code;
+        status = jsonObj.error.status;
+        if (jsonObj.error.message) {
+          message = jsonObj.error.message.split('\n')[0].trim();
+        }
+        for (const d of jsonObj.error.details ?? []) {
+          if (typeof d.retryDelay === 'string') {
+            const sec = parseFloat(d.retryDelay.replace(/s$/i, ''));
+            if (Number.isFinite(sec) && sec > 0) {
+              retryDelayMs = Math.ceil(sec * 1000);
+            }
+          }
+          for (const v of d.violations ?? []) {
+            if (v.quotaId) quotaIds.push(v.quotaId);
+          }
+        }
+      }
+    }
+  } catch {
+    // keep regex fallback
+  }
+
+  if (!retryDelayMs) {
+    const match = raw.match(/Please retry in\s+([0-9.]+)s/i);
+    if (match) {
+      const sec = parseFloat(match[1]);
+      if (Number.isFinite(sec) && sec > 0) {
+        retryDelayMs = Math.ceil(sec * 1000);
+      }
+    }
+  }
+
+  const lower = raw.toLowerCase();
+  const isDailyQuota =
+    quotaIds.some((id) => id.includes('PerDay')) ||
+    lower.includes('per day') ||
+    lower.includes('requestsperday');
+  const isPerMinuteQuota =
+    quotaIds.some((id) => id.includes('PerMinute')) ||
+    lower.includes('per minute') ||
+    lower.includes('requestsperminute');
+  const isRateLimit = code === 429 || status === 'RESOURCE_EXHAUSTED' || raw.includes('429');
+  const isServerUnavailable = code === 503 || status === 'UNAVAILABLE' || raw.includes('503');
+
+  return {
+    code,
+    status,
+    message,
+    isDailyQuota,
+    isPerMinuteQuota,
+    isTransient: !isDailyQuota && (isRateLimit || isServerUnavailable),
+    retryDelayMs,
+  };
+}
+
+async function withGeminiRetry<T>(
+  fn: () => Promise<T>,
+  options?: { maxAttempts?: number; modelHint?: string },
+): Promise<T> {
+  const maxAttempts = options?.maxAttempts ?? 3;
+  const modelHint = options?.modelHint || 'Gemini';
+
   for (let attempt = 0; attempt < maxAttempts; attempt++) {
     try {
       return await fn();
     } catch (err) {
-      lastError = err;
-      const msg = err instanceof Error ? err.message : String(err);
-      const isTransient = msg.includes('503') || msg.includes('UNAVAILABLE') || msg.includes('429') || msg.includes('RESOURCE_EXHAUSTED');
-      if (!isTransient || attempt === maxAttempts - 1) {
-        throw err;
+      const info = parseGeminiErrorInfo(err);
+      if (info.isDailyQuota) {
+        throw new Error(
+          `Gemini daily free-tier quota exceeded for ${modelHint}. Pick another model or provider in the UI (e.g., Gemini 3.1 Flash Lite, AICredits, or Local Ollama) or configure a paid GEMINI_API_KEY.`,
+        );
       }
-      const delayMs = 600 * Math.pow(2, attempt);
+
+      if (!info.isTransient || attempt === maxAttempts - 1) {
+        if (info.code === 429 || info.status === 'RESOURCE_EXHAUSTED') {
+          throw new Error(
+            `Gemini rate limit reached for ${modelHint}: ${info.message}. Wait ~1 minute, increase Chunk Size, or switch models in the UI.`,
+          );
+        }
+        throw err instanceof Error ? err : new Error(info.message);
+      }
+
+      let delayMs = 800 * Math.pow(2, attempt);
+      if (info.retryDelayMs) {
+        delayMs = Math.min(Math.max(info.retryDelayMs + 2000, 5000), 75_000);
+      } else if (info.code === 429 || info.status === 'RESOURCE_EXHAUSTED' || info.isPerMinuteQuota) {
+        delayMs = Math.min(20_000 * (attempt + 1), 65_000);
+      }
+
+      console.warn(
+        `[Gemini] Rate-limited/unavailable on ${modelHint} (attempt ${attempt + 1}/${maxAttempts}). Retrying in ${Math.round(delayMs / 1000)}s...`,
+      );
       await new Promise((resolve) => setTimeout(resolve, delayMs));
     }
   }
-  throw lastError;
+  throw new Error(`Gemini request failed for ${modelHint}.`);
 }
 
 export async function generateText(params: {
@@ -567,14 +680,17 @@ export async function generateText(params: {
 }): Promise<string> {
   if (params.provider === 'gemini') {
     const ai = getGeminiClient();
-    const response = await withGeminiRetry(() =>
-      ai.models.generateContent({
-        model: params.model || 'gemini-4-hydrogen',
-        contents: params.prompt,
-        config: {
-          systemInstruction: params.systemInstruction,
-        },
-      }),
+    const modelName = params.model || 'gemini-4-hydrogen';
+    const response = await withGeminiRetry(
+      () =>
+        ai.models.generateContent({
+          model: modelName,
+          contents: params.prompt,
+          config: {
+            systemInstruction: params.systemInstruction,
+          },
+        }),
+      { modelHint: modelName },
     );
     return (response.text ?? '').trim();
   }
@@ -638,11 +754,13 @@ export async function generateSummaryIndex(params: {
 
   if (params.provider === 'gemini') {
     const ai = getGeminiClient();
-    const response = await withGeminiRetry(() =>
-      ai.models.generateContent({
-        model: params.model || 'gemini-4-hydrogen',
-        contents: `Analyze the document "${params.fileName}" segmented into chunks below and build a hierarchical Summary Index.\n\n${joinedPreview}`,
-        config: {
+    const modelName = params.model || 'gemini-4-hydrogen';
+    const response = await withGeminiRetry(
+      () =>
+        ai.models.generateContent({
+          model: modelName,
+          contents: `Analyze the document "${params.fileName}" segmented into chunks below and build a hierarchical Summary Index.\n\n${joinedPreview}`,
+          config: {
           systemInstruction:
             'You construct crisp, factual SummaryIndex structures for RAG retrieval. Ground every statement in the provided text and cite exact chunk IDs.',
           responseMimeType: 'application/json',
@@ -673,8 +791,9 @@ export async function generateSummaryIndex(params: {
             },
             required: ['documentType', 'executiveSummary', 'treeSummary', 'keyThemes', 'sections'],
           },
-        },
-      }),
+          },
+        }),
+      { modelHint: modelName },
     );
 
     const parsed = JSON.parse((response.text ?? '{}').trim()) as {
@@ -756,23 +875,26 @@ Return option index (1 or 2) and a concise reason.`;
 
   if (params.provider === 'gemini') {
     const ai = getGeminiClient();
-    const response = await withGeminiRetry(() =>
-      ai.models.generateContent({
-        model: params.model || 'gemini-4-hydrogen',
-        contents: promptText,
-        config: {
-          systemInstruction: 'You are a LlamaIndex PydanticSingleSelector routing between Tool 1 (summary_tool) and Tool 2 (vector_tool).',
-          responseMimeType: 'application/json',
-          responseSchema: {
-            type: Type.OBJECT,
-            properties: {
-              index: { type: Type.INTEGER, description: '1 for summary_tool, 2 for vector_tool' },
-              reason: { type: Type.STRING, description: 'Short 1-sentence reason for selecting this tool.' },
+    const modelName = params.model || 'gemini-4-hydrogen';
+    const response = await withGeminiRetry(
+      () =>
+        ai.models.generateContent({
+          model: modelName,
+          contents: promptText,
+          config: {
+            systemInstruction: 'You are a LlamaIndex PydanticSingleSelector routing between Tool 1 (summary_tool) and Tool 2 (vector_tool).',
+            responseMimeType: 'application/json',
+            responseSchema: {
+              type: Type.OBJECT,
+              properties: {
+                index: { type: Type.INTEGER, description: '1 for summary_tool, 2 for vector_tool' },
+                reason: { type: Type.STRING, description: 'Short 1-sentence reason for selecting this tool.' },
+              },
+              required: ['index', 'reason'],
             },
-            required: ['index', 'reason'],
           },
-        },
-      }),
+        }),
+      { modelHint: modelName },
     );
     const parsed = JSON.parse((response.text ?? '{}').trim()) as { index?: number; reason?: string };
     const index: 1 | 2 = parsed.index === 1 ? 1 : 2;
@@ -822,23 +944,26 @@ Synthesize a clear, accurate answer grounded ONLY in the retrieved context above
 
   if (params.provider === 'gemini') {
     const ai = getGeminiClient();
-    const response = await withGeminiRetry(() =>
-      ai.models.generateContent({
-        model: params.model || 'gemini-4-hydrogen',
-        contents: promptText,
-        config: {
-          systemInstruction: 'You are a grounded RAG reasoning synthesizer. Never fabricate facts outside the provided context.',
-          responseMimeType: 'application/json',
-          responseSchema: {
-            type: Type.OBJECT,
-            properties: {
-              answer: { type: Type.STRING },
-              reasoningSteps: { type: Type.ARRAY, items: { type: Type.STRING } },
+    const modelName = params.model || 'gemini-4-hydrogen';
+    const response = await withGeminiRetry(
+      () =>
+        ai.models.generateContent({
+          model: modelName,
+          contents: promptText,
+          config: {
+            systemInstruction: 'You are a grounded RAG reasoning synthesizer. Never fabricate facts outside the provided context.',
+            responseMimeType: 'application/json',
+            responseSchema: {
+              type: Type.OBJECT,
+              properties: {
+                answer: { type: Type.STRING },
+                reasoningSteps: { type: Type.ARRAY, items: { type: Type.STRING } },
+              },
+              required: ['answer', 'reasoningSteps'],
             },
-            required: ['answer', 'reasoningSteps'],
           },
-        },
-      }),
+        }),
+      { modelHint: modelName },
     );
     const parsed = JSON.parse((response.text ?? '{}').trim()) as { answer?: string; reasoningSteps?: string[] };
     return {
@@ -879,19 +1004,22 @@ export async function embedTexts(params: {
 
   if (params.provider === 'gemini') {
     const ai = getGeminiClient();
+    const embedModelName = params.model || 'gemini-embedding-2';
     const vectors: number[][] = [];
     const batchSize = 20;
     for (let i = 0; i < params.texts.length; i += batchSize) {
       const slice = params.texts.slice(i, i + batchSize);
-      const result = await withGeminiRetry(() =>
-        ai.models.embedContent({
-          model: params.model || 'gemini-embedding-2',
-          contents: slice.map((text) => ({ parts: [{ text }] })),
-          config: {
-            outputDimensionality: params.dimensions ?? 768,
-            taskType: params.mode === 'query' ? 'RETRIEVAL_QUERY' : 'RETRIEVAL_DOCUMENT',
-          },
-        }),
+      const result = await withGeminiRetry(
+        () =>
+          ai.models.embedContent({
+            model: embedModelName,
+            contents: slice.map((text) => ({ parts: [{ text }] })),
+            config: {
+              outputDimensionality: params.dimensions ?? 768,
+              taskType: params.mode === 'query' ? 'RETRIEVAL_QUERY' : 'RETRIEVAL_DOCUMENT',
+            },
+          }),
+        { maxAttempts: 6, modelHint: embedModelName },
       );
       const embeddings = result.embeddings ?? [];
       for (const emb of embeddings) {

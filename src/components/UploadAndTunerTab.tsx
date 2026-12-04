@@ -403,7 +403,7 @@ export const UploadAndTunerTab: React.FC<UploadAndTunerTabProps> = ({
                 <input
                   type="range"
                   min={256}
-                  max={2048}
+                  max={3072}
                   step={64}
                   value={chunkConfig.chunkSize}
                   onChange={(e) =>
@@ -487,6 +487,12 @@ export const UploadAndTunerTab: React.FC<UploadAndTunerTabProps> = ({
               )}
             </div>
           </div>
+
+          {selection.embedProvider === 'gemini' && aggregateStats.totalNodes > 85 && (
+            <div className="rounded-lg border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-xs text-amber-900">
+              Large batch ({aggregateStats.totalNodes} chunks): Gemini Free Tier allows 100 embeddings/min, so indexing will automatically pause between rate-limit windows (~60s per 100 chunks). You can also increase Chunk Size or switch the Embedding Model above.
+            </div>
+          )}
 
           <div className="flex flex-wrap items-center justify-between gap-3 pt-3 border-t border-slate-200">
             <div className="text-xs text-slate-500 flex items-center gap-2">
